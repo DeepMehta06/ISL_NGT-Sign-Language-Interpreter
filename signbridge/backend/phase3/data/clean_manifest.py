@@ -1,12 +1,15 @@
 """Builds cleaned train/val/test manifests from the originals plus file_stats.csv.
 
-Removes rows with empty target text and rows whose recording is unusable
-(too few valid landmarks). The original manifests and all raw/extracted data
-are left untouched; every removal is listed with its reason in
-``removed_rows.csv``. Splits are inherited from the original manifests, so
-removing rows cannot introduce source-group leakage. No length cutoff is
-applied here; ``clean_summary.json`` reports how many rows each candidate
-cutoff would remove so the cutoff can be chosen from real numbers.
+Removes rows with empty target text, rows whose recording is unusable (too
+few valid landmarks), and training clips longer than ``TRAIN_MAX_SRC_LENGTH``
+downsampled frames. Clips are never cut: a row pairs one clip with one full
+sentence and there are no word-level timestamps, so only whole clips are
+dropped. Validation and test keep every clip that passes the quality
+filters. The original manifests and all raw/extracted data are left
+untouched; every removal is listed with its reason in ``removed_rows.csv``.
+Splits are inherited from the original manifests, so removing rows cannot
+introduce source-group leakage. ``clean_summary.json`` also reports how many
+rows other candidate cutoffs would remove.
 
 Run: ``python -m backend.phase3.data.clean_manifest``
 """
@@ -16,7 +19,6 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass
 
-import numpy as np
 import pandas as pd
 
 from backend.core.logger import get_logger
@@ -24,6 +26,7 @@ from backend.phase3.config import settings
 from backend.phase3.constants import (
     BAD_RECORDING_MIN_VALID_FRAC,
     LENGTH_CUTOFF_CANDIDATES,
+    TRAIN_MAX_SRC_LENGTH,
 )
 from backend.phase3.data.pose_stats import stats_path
 
@@ -47,6 +50,8 @@ class CleanSummary:
     per_split: dict[str, dict[str, int]]
     downsampled_length_quantiles: dict[str, float]
     rows_over_length_cutoff: dict[str, dict[str, int]]
+    removed_over_length_train: int = 0
+    train_max_src_length: int = TRAIN_MAX_SRC_LENGTH
 
 
 def build_clean_manifest(force: bool = False) -> CleanSummary:
@@ -75,13 +80,18 @@ def build_clean_manifest(force: bool = False) -> CleanSummary:
 
     empty = merged["text"].isna() | merged["text"].astype(str).str.strip().eq("")
     bad = merged["all_valid_frac"] < BAD_RECORDING_MIN_VALID_FRAC
-    keep = ~(empty | bad)
+    too_long = (merged["split"] == "train") & (
+        merged["downsampled_frames"] > TRAIN_MAX_SRC_LENGTH
+    )
+    quality_ok = ~(empty | bad)
+    keep = quality_ok & ~too_long
 
+    flags = pd.DataFrame(
+        {"empty_text": empty, "bad_recording": bad, "over_length_cutoff": too_long}
+    )
     removed = merged.loc[~keep, ["uid", "split"]].copy()
-    removed["reason"] = np.where(
-        empty[~keep] & bad[~keep],
-        "empty_text+bad_recording",
-        np.where(empty[~keep], "empty_text", "bad_recording"),
+    removed["reason"] = flags.loc[~keep].apply(
+        lambda row: "+".join(flags.columns[row.to_numpy()]), axis=1
     )
     removed.to_csv(out_dir / REMOVED_FILENAME, index=False)
 
@@ -98,12 +108,18 @@ def build_clean_manifest(force: bool = False) -> CleanSummary:
             "rows_out": int(len(sub)),
         }
 
-    quantiles = kept["src_length"].quantile(list(_LENGTH_QUANTILES))
+    eligible_len = merged.loc[quality_ok, ["split", "downsampled_frames"]]
+    quantiles = eligible_len["downsampled_frames"].quantile(list(_LENGTH_QUANTILES))
     length_quantiles = {f"p{q * 100:g}": float(v) for q, v in quantiles.items()}
-    length_quantiles["max"] = float(kept["src_length"].max())
+    length_quantiles["max"] = float(eligible_len["downsampled_frames"].max())
     over_cutoff = {
         str(c): {
-            split: int(((kept["split"] == split) & (kept["src_length"] > c)).sum())
+            split: int(
+                (
+                    (eligible_len["split"] == split)
+                    & (eligible_len["downsampled_frames"] > c)
+                ).sum()
+            )
             for split in SPLITS
         }
         for c in LENGTH_CUTOFF_CANDIDATES
@@ -122,6 +138,7 @@ def build_clean_manifest(force: bool = False) -> CleanSummary:
         per_split=per_split,
         downsampled_length_quantiles=length_quantiles,
         rows_over_length_cutoff=over_cutoff,
+        removed_over_length_train=int((too_long & quality_ok).sum()),
     )
     summary_path.write_text(json.dumps(asdict(summary), indent=2))
     logger.info(f"Clean manifest built: {summary}")

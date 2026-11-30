@@ -159,6 +159,7 @@ IMAGE_SHOULDER_LANDMARK_RIGHT = 12  # RIGHT_SHOULDER index within POSE_LANDMARKS
 
 # ── Data cleaning ───────────────────────────────────────────────────────────
 BAD_RECORDING_MIN_VALID_FRAC = 0.5
+TRAIN_MAX_SRC_LENGTH = 500
 LENGTH_CUTOFF_CANDIDATES = (300, 400, 500, 600, 800)
 
 # ── Modality dropout (training only) ────────────────────────────────────────

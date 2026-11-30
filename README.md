@@ -781,11 +781,11 @@ Delivered so far:
   (127,237 files, 247 GB) is extracted and verified on the external `D:`
   drive, the raw archives are deleted, the full corpus was audited (0
   corrupt files, 0 multi-person files, 0 group leakage across splits), and
-  cleaned manifests were built: 124,667 rows kept (112,877 train / 5,676
-  val / 6,114 test), 2,570 removed. Long clips are not split (no word-level
-  timestamps); a 500-frame cutoff on the training split only is decided but
-  not yet applied. Measured numbers and the data-pipeline diagram are in
-  `docs/phases/PHASE_3.md` §3.
+  cleaned manifests were built: 124,580 rows kept (112,790 train / 5,676
+  val / 6,114 test), 2,657 removed. Long clips are never split (no
+  word-level timestamps); only training clips over 500 downsampled frames
+  are dropped (87 clips). Measured numbers and the data-pipeline diagram
+  are in `docs/phases/PHASE_3.md` §3.
 - `backend/phase3/models/` — body/hands/face modality encoders + modality
   dropout + fusion + sinusoidal positional encoding, 6-layer/4-layer
   Transformer encoder-decoder (34,925,394 parameters, measured).
@@ -801,8 +801,8 @@ Delivered so far:
   `ml_cuda` conda environment, which has the CUDA build of PyTorch; the
   `base` environment does not).
 
-Not yet done: apply the 500-frame training cutoff, swap in T5-small and its
-tokenizer with the pose adapter, then the 5,000-sample smoke test, full
+Not yet done: swap in T5-small and its tokenizer with the pose adapter,
+build length-bucketed batching, then the 5,000-sample smoke test, full
 training, test-set evaluation, and live multilingual/TTS validation.
 
 ### Phase 4 — FastAPI WebSocket Backend
@@ -857,7 +857,7 @@ pie title Implementation progress by subsystem
 | Pose-to-English Transformer | ✅ Implemented (untrained) | `backend/phase3/models/` — 34.9M params, validated on synthetic data; to be replaced by T5-small |
 | T5-small + pose adapter    | ⬜ Planned      | Decided 2026-11-30 — see PHASE_3.md §10                         |
 | Multilingual translation + TTS | ✅ Implemented (untested end-to-end) | `backend/phase3/multilingual/`                    |
-| Phase 3 full training      | ⬜ Planned      | Waiting on the 500-frame cutoff and the T5-small swap           |
+| Phase 3 full training      | ⬜ Planned      | Waiting on the T5-small swap and length-bucketed batching       |
 | FastAPI + WebSocket       | ⏳ Phase 4      | `backend/api/` + `backend/main.py`                         |
 | React frontend            | ⏳ Phase 5      | `frontend/`                                                  |
 

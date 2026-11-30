@@ -142,11 +142,10 @@ flowchart TD
     end
     subgraph Cleaning
         F --> G["pose_stats: one read per file, resumable, file_stats.csv with 127,237 rows x 12 columns"]
-        G --> H["clean_manifest: drop empty text and recordings with all_valid_frac below 0.5"]
-        H --> I["manifest_train/val/test_clean.csv: 112,877 / 5,676 / 6,114 rows plus removed_rows.csv"]
-        I --> J["training-only cutoff: src_length above 500 frames dropped, 87 train clips (decided, not yet implemented)"]
+        G --> H["clean_manifest: drop empty text, recordings with all_valid_frac below 0.5, and train clips over 500 downsampled frames"]
+        H --> I["manifest_train/val/test_clean.csv: 112,790 / 5,676 / 6,114 rows plus removed_rows.csv with a reason per row"]
     end
-    J --> K["IsignDataset, PosePreprocessor, Phase3Collator (existing, unchanged)"]
+    I --> K["IsignDataset, PosePreprocessor, Phase3Collator (existing, unchanged)"]
 ```
 
 ### Data audit (measured, 2026-10-09 to 2026-11-30)
@@ -176,30 +175,35 @@ random occlusion, so body confidence is deliberately **not** used as an
 exclusion criterion. Cleaning is driven by the overall valid fraction,
 where face tracking failure is the dominant cause.
 
-### Cleaning policy (implemented) and length policy (decided)
+### Cleaning policy and length cutoff (both implemented)
 
 - **Implemented** — `backend/phase3/data/pose_stats.py` and
   `backend/phase3/data/clean_manifest.py`. `pose_stats` records per-file
   frame counts, fps and landmark validity (overall and per modality) to
   `file_stats.csv`; its resample/downsample length formulas were checked
   against the real `PosePreprocessor` on 60 files with 0 mismatches.
-  `clean_manifest` removes rows with empty text or `all_valid_frac < 0.5`
-  (`BAD_RECORDING_MIN_VALID_FRAC`) and writes `manifest_{split}_clean.csv`
-  (with a `src_length` column), `removed_rows.csv` (every removed uid and
-  its reason) and `clean_summary.json`. Splits are inherited, so removal
-  cannot introduce group leakage. The raw data and original manifests are
-  never modified.
-- **Result** — 2,570 rows removed (388 empty text, 2,179 bad recording, 3
-  both); 124,667 kept: 112,877 train / 5,676 val / 6,114 test.
-- **Decided, not yet implemented** — long clips are **not** split. Each row
-  pairs one clip with one full sentence and the corpus has no word-level
-  timestamps, so cutting a clip would leave a partial signing paired with
-  the full sentence and teach the model to invent words. Instead: group
-  clips of similar length into the same batch, and drop clips longer than
-  **500 downsampled frames from the training split only** (87 train clips,
-  0.08%). Validation and test keep every clip. Whether 500 frames fits in
-  the 8.6 GB GPU has **not** been measured; if the first run runs out of
-  memory the cutoff is lowered (400 would drop 209 train clips).
+  `clean_manifest` removes rows with empty text, `all_valid_frac < 0.5`
+  (`BAD_RECORDING_MIN_VALID_FRAC`), and **training** clips longer than
+  `TRAIN_MAX_SRC_LENGTH = 500` downsampled frames, and writes
+  `manifest_{split}_clean.csv` (with a `src_length` column),
+  `removed_rows.csv` (every removed uid with its reason: `empty_text`,
+  `bad_recording`, `over_length_cutoff`, or a `+` combination) and
+  `clean_summary.json`. Splits are inherited, so removal cannot introduce
+  group leakage. The raw data and original manifests are never modified.
+- **Result** — 2,657 rows removed (388 empty text only, 2,179 bad
+  recording only, 3 both, 87 over-length train clips); 124,580 kept:
+  **112,790 train / 5,676 val / 6,114 test**.
+- **Long clips are not split.** Each row pairs one clip with one full
+  sentence and the corpus has no word-level timestamps, so cutting a clip
+  would leave a partial signing paired with the full sentence and teach the
+  model to invent words. Only whole clips are dropped, and only from the
+  training split (87 clips, 0.08% of cleaned train). Validation and test
+  keep every clip that passes the quality filters (their longest are 647
+  and 720 frames), so reported scores are not flattered by the cutoff.
+  Length-bucketed batching for the remaining long tail is still to be
+  built. Whether 500 frames fits in the 8.6 GB GPU has **not** been
+  measured; if the first run runs out of memory the cutoff is lowered (400
+  would drop 209 train clips).
 
 ## 4. Data format (verified against a real file)
 
@@ -460,7 +464,7 @@ real numbers, not placeholders, once those stages complete.
 | 2026-10-09/10 | Full-corpus scan (every file parsed) and sampled per-modality scan | 0 parse errors, 0 multi-person, 2,137 low-confidence files; body ~70% / hands ~92% / face ~98% valid (6,000-file sample) |
 | 2026-10-10 | `manifest_builder.build_manifest()` run on the extracted corpus | 115,228 / 5,780 / 6,229 rows; 0 groups shared across splits |
 | 2026-11-30 | `pose_stats` per-file scan (3 sessions: stopped by user, then the external drive disconnected, then completed) | `file_stats.csv`, 127,237 unique rows, 0 empty cells |
-| 2026-11-30 | `clean_manifest` run | 124,667 rows kept (112,877 / 5,676 / 6,114); 2,570 removed |
+| 2026-11-30 | `clean_manifest` run (quality filters, then the 500-frame training-only cutoff) | 124,580 rows kept (112,790 / 5,676 / 6,114); 2,657 removed incl. 87 over-length train clips |
 | 2026-11-30 | `pytest backend/phase3/tests` under `ml_cuda` | **96/96 passed** (78 existing + 18 new for `pose_stats` and `clean_manifest`) |
 
 ## 24. Known failures
@@ -516,7 +520,8 @@ the full end-to-end system.
 - Per-modality validity statistics (§3) come from a 6,000-file sample, not
   the full corpus; the per-file `file_stats.csv` now covers every file and
   can replace them.
-- The 500-frame training cutoff has not been tested against the 8.6 GB GPU.
+- The 500-frame training cutoff has not been tested against the 8.6 GB GPU,
+  and length-bucketed batching is not built yet.
 - Target-length statistics are for the GPT-2 tokenizer; the planned T5
   tokenizer will give different token counts.
 - Marathi translation relies on a large (600M-param) fallback model since
