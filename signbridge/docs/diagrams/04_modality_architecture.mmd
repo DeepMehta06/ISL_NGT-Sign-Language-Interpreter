@@ -1,0 +1,32 @@
+flowchart TD
+    subgraph Body["Body modality"]
+        B1["coords (T, 198)"] --> B3["Linear 198->128"]
+        B2["valid (T, 66)"] --> B4["Linear 66->128"]
+        B3 --> B5["sum"]
+        B4 --> B5
+        B5 --> B6["LayerNorm -> Dropout 0.1"]
+        B6 --> B7["body_emb (T, 128)"]
+    end
+    subgraph Hands["Hands modality"]
+        H1["coords (T, 126)"] --> H3["Linear 126->128"]
+        H2["valid (T, 42)"] --> H4["Linear 42->128"]
+        H3 --> H5["sum"]
+        H4 --> H5
+        H5 --> H6["LayerNorm -> Dropout 0.1"]
+        H6 --> H7["hands_emb (T, 128)"]
+    end
+    subgraph Face["Face modality (68-point subset)"]
+        F1["coords (T, 204)"] --> F3["Linear 204->128"]
+        F2["valid (T, 68)"] --> F4["Linear 68->128"]
+        F3 --> F5["sum"]
+        F4 --> F5
+        F5 --> F6["LayerNorm -> Dropout 0.1"]
+        F6 --> F7["face_emb (T, 128)"]
+    end
+    B7 --> M["ModalityDropout p=0.1 (train only, drop exactly one, never all three)"]
+    H7 --> M
+    F7 --> M
+    M --> C["Concat -> (T, 384)"]
+    C --> P["Linear 384->256 -> LayerNorm -> Dropout 0.1"]
+    P --> PE["+ Sinusoidal positional encoding"]
+    PE --> OUT["(T, 256) -> Transformer Encoder"]

@@ -1,0 +1,25 @@
+flowchart TD
+    subgraph Capture["Session (inference/session.py)"]
+        A["START SESSION"] --> B["capture signing (.pose recording)"]
+        B --> C["STOP SESSION"]
+    end
+    C --> D["PosePreprocessor"]
+    D --> E["Phase3Translator.encode() + beam_search_generate()"]
+    E --> F["English text"]
+    F --> G["MultilingualTranslator"]
+    G --> H["target-language text"]
+    H --> I["gTTS -> MP3"]
+    I --> J["InferenceResult: text + audio + latency_ms breakdown"]
+
+    subgraph Offline["Offline: one_run.py Stages 01-10"]
+        K["iSign raw archive"] --> L["extraction + manifest"]
+        L --> M["preprocessing validation"]
+        M --> N["model construction + validation"]
+        N --> O["5000-sample smoke test"]
+        O --> P["full training (user-run)"]
+        P --> Q["test evaluation"]
+        Q --> R["multilingual + TTS validation"]
+        R --> S["docs + final report"]
+        S --> T["best_isign.pt"]
+    end
+    T -.-> E

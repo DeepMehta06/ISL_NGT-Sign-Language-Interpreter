@@ -1,0 +1,16 @@
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> RUNNING: one_run.py --stageNN
+    RUNNING --> COMPLETED: artifacts verified
+    RUNNING --> FAILED: exception / missing artifacts
+    FAILED --> [*]: pipeline STOPS, no later stage runs
+    COMPLETED --> RUNNING: --force (re-run)
+    COMPLETED --> [*]: skipped on next run (verified)
+
+    note right of FAILED
+        state.json persists FAILED.
+        Re-running the same --stageNN
+        retries from scratch for that
+        stage only; earlier COMPLETED
+        stages are never redone.
+    end note

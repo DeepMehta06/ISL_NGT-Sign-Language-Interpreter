@@ -1,0 +1,12 @@
+flowchart TD
+    A["raw coords (T, 576, 3) + confidence (T, 576)"] --> B["1. Extract named components (POSE/FACE/LEFT_HAND/RIGHT_HAND/POSE_WORLD)"]
+    B --> C["2. FPS normalization: linear interpolation to 25 FPS"]
+    C --> D["3. Build validity mask: confidence >= 0.5"]
+    D --> E["4. Shoulder ref/scale per frame (image-space: idx 11,12; world-space separate)"]
+    E --> F["Forward-fill then back-fill degenerate frames (scale < 1e-6)"]
+    F --> G["5. Spatial normalization: (point - ref) / scale"]
+    G --> H["6. Confidence masking: zero invalid points, keep mask"]
+    H --> I["7. Temporal downsampling factor=2, mask-aware pooling"]
+    I --> J["odd T: preserve final real frame (no artificial zero pad)"]
+    I --> K["8. Return body/hands/face tensors + validity masks"]
+    J --> K

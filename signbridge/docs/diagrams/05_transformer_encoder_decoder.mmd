@@ -1,0 +1,20 @@
+flowchart TD
+    subgraph Encoder["Transformer Encoder (6 layers, d_model=256, heads=8, head_dim=32)"]
+        E0["input (B, T, 256) + src_key_padding_mask"]
+        E1["Layer 1: norm_first self-attn -> FFN 1024 -> ReLU"]
+        E2["Layer 2..6 (identical)"]
+        E0 --> E1 --> E2 --> EOUT["memory (B, T, 256)"]
+    end
+    subgraph Decoder["Transformer Decoder (4 layers, d_model=256, heads=8)"]
+        D0["target_ids (B, S) -> token embedding + positional encoding"]
+        D1["Layer 1: causal self-attn -> cross-attn(memory) -> FFN 1024"]
+        D2["Layer 2..4 (identical)"]
+        D0 --> D1 --> D2 --> DOUT["hidden (B, S, 256)"]
+    end
+    EOUT --> D1
+    DOUT --> P["Linear 256->vocab_size"]
+    P --> LOGITS["logits (B, S, vocab_size)"]
+
+    CM["causal mask: upper-triangular -inf"] -.-> D1
+    PAD["src/target padding masks"] -.-> E1
+    PAD -.-> D1

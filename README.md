@@ -744,19 +744,66 @@ Everything needed to train, evaluate, and checkpoint the recognition model.
 
 Full evaluation report: `signbridge/backend/ml/evaluation/reports/isl_20260913_153006/`
 
-### Phase 3 — NLP Sentence Construction and Accumulator
+### Phase 3 — iSign Pose-to-English Translation + Multilingual TTS
 
-**Status: ⏳ Not started**
+**Status: 🟡 In progress** — see [`docs/phases/PHASE_3.md`](signbridge/docs/phases/PHASE_3.md) for the authoritative, continuously-updated record.
 
-Expected deliverables:
+> **Scope change:** the finalized Phase 3 architecture supersedes the
+> NLP-accumulator plan originally sketched here. Phase 3 is now a
+> sequence-to-sequence model that translates full ISL *sentences*
+> (continuous pose sequences from the **iSign v1.1** corpus, 127,237
+> samples) directly into English text, then into six further languages
+> (Hindi, Marathi, Dutch, Spanish, French, German) via MarianMT/NLLB, then
+> into speech via gTTS. It does not depend on Phase 1/2's isolated-sign
+> classifier, the `WordAccumulator`, or IndicBERT/BERTje grammar
+> fine-tuning; NGT training via HoReCo annotation parsing remains future
+> work, not part of this phase. All new code lives under
+> `signbridge/backend/phase3/`, fully separate from Phase 1/2.
+>
+> **Direction update (2026-11-30):** the translation core will be a
+> pretrained **T5-small** fed by a jointly-trained pose adapter, replacing
+> the from-scratch Transformer + GPT-2 tokenizer built first. This swap is
+> planned, not yet implemented; the from-scratch model is what the code
+> currently contains. T5-base is a later comparison.
 
-- `WordAccumulator` — confidence threshold, pause detection, duplicate suppression
-- NGT annotation parsing — cut HoReCo gloss segments from timestamped Excel annotations
-- IndicBERT fine-tuning on ISL grammar corpus for gloss → Hindi/English sentence
-- BERTje fine-tuning on NGT corpus for gloss → Dutch sentence
-- `gTTS` wrapper for text-to-speech
-- Keypoint library for reverse mode animation
-- NGT classifier training (after annotation parsing unlocks per-class labels)
+Delivered so far:
+
+- `backend/phase3/data/` — split-archive extraction, manifest building
+  (group-level train/val/test split), the full preprocessing pipeline
+  (named-component extraction, FPS normalization, confidence masking,
+  body-relative spatial normalization, mask-aware temporal downsampling),
+  lazy-loading `Dataset`, dynamic-padding collator, `GPT2TokenizerFast`
+  wrapper, plus the data-preparation tools `pose_stats.py` (resumable
+  per-file scan of frame counts and landmark validity) and
+  `clean_manifest.py` (drops empty-text rows and bad recordings, writes
+  `manifest_*_clean.csv` and a removal report).
+- **Data preparation (complete, 2026-11-30):** the iSign pose corpus
+  (127,237 files, 247 GB) is extracted and verified on the external `D:`
+  drive, the raw archives are deleted, the full corpus was audited (0
+  corrupt files, 0 multi-person files, 0 group leakage across splits), and
+  cleaned manifests were built: 124,667 rows kept (112,877 train / 5,676
+  val / 6,114 test), 2,570 removed. Long clips are not split (no word-level
+  timestamps); a 500-frame cutoff on the training split only is decided but
+  not yet applied. Measured numbers and the data-pipeline diagram are in
+  `docs/phases/PHASE_3.md` §3.
+- `backend/phase3/models/` — body/hands/face modality encoders + modality
+  dropout + fusion + sinusoidal positional encoding, 6-layer/4-layer
+  Transformer encoder-decoder (34,925,394 parameters, measured).
+- `backend/phase3/training/` — AdamW + custom warmup/inverse-sqrt schedule,
+  FP16 + gradient checkpointing + gradient accumulation, checkpoint
+  save/resume with compatibility verification.
+- `backend/phase3/evaluation/`, `multilingual/`, `inference/` — beam
+  search, BLEU/ROUGE-L/WER evaluation, MarianMT/NLLB translation, gTTS,
+  end-to-end inference pipeline with per-stage latency measurement.
+- `scripts/one_run.py` — master stage-based runner (Stages 01-10) with
+  persistent, resumable state (`runs/phase3/{run_id}/state.json`).
+- `backend/phase3/tests/` — 96 automated tests, all passing (run under the
+  `ml_cuda` conda environment, which has the CUDA build of PyTorch; the
+  `base` environment does not).
+
+Not yet done: apply the 500-frame training cutoff, swap in T5-small and its
+tokenizer with the pose adapter, then the 5,000-sample smoke test, full
+training, test-set evaluation, and live multilingual/TTS validation.
 
 ### Phase 4 — FastAPI WebSocket Backend
 
@@ -804,10 +851,13 @@ pie title Implementation progress by subsystem
 | Training loop             | ✅ Implemented  | `Trainer` with early stopping + checkpoint                   |
 | Evaluation                | ✅ Implemented  | Top-1/5 accuracy, F1, confusion matrix                         |
 | Training on INCLUDE       | ✅ Complete     | 71.35% top-1 / 90.65% top-5 on 265 classes                    |
-| Training on NGT           | ⏳ Phase 3      | Requires annotation parsing                                    |
-| Word accumulator          | ⏳ Phase 3      | `backend/ml/inference/`                                      |
-| NLP sentence construction | ⏳ Phase 3      | `backend/nlp/`                                               |
-| Text-to-speech            | ⏳ Phase 3      | `backend/tts/`                                               |
+| Training on NGT           | ⏳ Future work  | Requires HoReCo annotation parsing; not part of Phase 3         |
+| iSign data preparation     | ✅ Complete     | Extracted, audited, cleaned manifests — `docs/phases/PHASE_3.md` §3 |
+| iSign preprocessing pipeline | ✅ Implemented | `backend/phase3/data/` — see `docs/phases/PHASE_3.md`        |
+| Pose-to-English Transformer | ✅ Implemented (untrained) | `backend/phase3/models/` — 34.9M params, validated on synthetic data; to be replaced by T5-small |
+| T5-small + pose adapter    | ⬜ Planned      | Decided 2026-11-30 — see PHASE_3.md §10                         |
+| Multilingual translation + TTS | ✅ Implemented (untested end-to-end) | `backend/phase3/multilingual/`                    |
+| Phase 3 full training      | ⬜ Planned      | Waiting on the 500-frame cutoff and the T5-small swap           |
 | FastAPI + WebSocket       | ⏳ Phase 4      | `backend/api/` + `backend/main.py`                         |
 | React frontend            | ⏳ Phase 5      | `frontend/`                                                  |
 

@@ -1,0 +1,13 @@
+flowchart TD
+    A["test_loader (untouched until final evaluation)"] --> B["model.encode() -> memory (B, T, 256)"]
+    B --> C["beam_search_generate beam=4, len_penalty=1.0, max_len=64"]
+    C --> D["decode token ids -> hypothesis text"]
+    D --> E["sacrebleu: BLEU-1/2/3/4"]
+    D --> F["rouge_score: ROUGE-L"]
+    D --> G["jiwer: WER"]
+    D --> H["generation stats: avg length, EOS completion rate, max-length hit rate"]
+    E --> I["report.json"]
+    F --> I
+    G --> I
+    H --> I
+    D --> J["predictions.csv (uid, reference, prediction)"]

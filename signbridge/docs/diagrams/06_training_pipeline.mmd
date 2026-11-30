@@ -1,0 +1,21 @@
+flowchart TD
+    A["train_loader (batch_size=8)"] --> B["micro-batch forward: autocast FP16"]
+    B --> C["CrossEntropyLoss ignore_index=pad, label_smoothing=0.1"]
+    C --> D["loss / grad_accum_steps -> scaler.scale().backward()"]
+    D --> E{"micro_step+1 % grad_accum_steps == 0 ?"}
+    E -- no --> A
+    E -- yes --> F["scaler.unscale_ -> clip_grad_norm_ 1.0"]
+    F --> G["scaler.step(optimizer) -> scaler.update()"]
+    G --> H["optimizer.zero_grad()"]
+    H --> I["scheduler.step() (ONE per optimizer step)"]
+    I --> J["global_step += 1"]
+    J --> A
+
+    K["epoch end"] --> L["evaluate() on val split -> BLEU-4"]
+    L --> M{"val_bleu4 > best ?"}
+    M -- yes --> N["save best_isign.pt"]
+    M -- no --> O["epochs_without_improvement += 1"]
+    O --> P{">= patience 10 ?"}
+    P -- yes --> Q["early stop"]
+    P -- no --> K
+    N --> K

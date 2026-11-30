@@ -1,0 +1,16 @@
+flowchart TD
+    subgraph Manifest["Manifest (CSV, uid/text/pose_path)"]
+        A["manifest_train.csv"]
+        B["manifest_val.csv"]
+        C["manifest_test.csv"]
+    end
+    A --> D["IsignDataset (lazy, one .pose file per __getitem__)"]
+    D --> E["PosePreprocessor.process() per sample"]
+    E --> F["dict: body/hands/face + valid masks + target_ids"]
+    F --> G["DataLoader(batch_size=8, num_workers, pin_memory=True)"]
+    G --> H["Phase3Collator: dynamic padding to batch max T and S"]
+    H --> I["Batch tensors + src_key_padding_mask + target_key_padding_mask"]
+    I --> J["Trainer / Evaluator"]
+
+    note1["No bulk preload: pose corpus never fully loaded into RAM"]
+    D -.-> note1

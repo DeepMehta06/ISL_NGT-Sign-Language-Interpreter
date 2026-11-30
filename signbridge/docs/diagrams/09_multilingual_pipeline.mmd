@@ -1,0 +1,25 @@
+flowchart TD
+    A["English text (from Phase 3 decoder)"] --> B{"target language"}
+    B -- en --> C["no translation needed"]
+    B -- nl --> D["Helsinki-NLP/opus-mt-en-nl"]
+    B -- hi --> E["Helsinki-NLP/opus-mt-en-hi"]
+    B -- es --> F["Helsinki-NLP/opus-mt-en-es"]
+    B -- fr --> G["Helsinki-NLP/opus-mt-en-fr"]
+    B -- de --> H["Helsinki-NLP/opus-mt-en-de"]
+    B -- mr --> I["NLLB-200 fallback (mar_Deva)"]
+    C --> J["target-language text"]
+    D --> J
+    E --> J
+    F --> J
+    G --> J
+    H --> J
+    I --> J
+    J --> K["gTTS synthesize()"]
+    K --> L["MP3 bytes"]
+
+    M["MultilingualTranslator: lazy-load + in-process cache per language"] -.-> D
+    M -.-> E
+    M -.-> F
+    M -.-> G
+    M -.-> H
+    M -.-> I
