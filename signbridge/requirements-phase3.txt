@@ -1,0 +1,24 @@
+# Phase 3 (backend/phase3/) dependencies.
+#
+# Phase 3 requires CUDA and therefore runs in a SEPARATE conda environment
+# from Phase 1/2's `base` env (RULES.md pins Phase 1/2 to specific CPU-only
+# versions in requirements.txt, which this file intentionally does not
+# touch or override). This project uses the `ml_cuda` environment
+# (Python 3.10, torch 2.5.1+cu121) for all Phase 3 work:
+#
+#   (C:\Users\Deep\anaconda3\shell\condabin\conda-hook.ps1) ; (conda activate ml_cuda)
+#   pip install -r signbridge/requirements-phase3.txt
+#
+# torch/transformers/numpy/pandas/scipy/matplotlib/seaborn/scikit-learn/
+# pyyaml/pytest/pytest-cov/black/isort/loguru/pydantic/pydantic-settings
+# /psutil are already present in `ml_cuda` at versions that satisfy Phase 3
+# (verified: torch==2.5.1, transformers==5.17.0) and are not re-pinned here
+# to avoid fighting whatever else that shared environment needs.
+
+pose-format==0.15.0
+sentencepiece==0.2.2
+gTTS==2.2.4
+sacrebleu==2.6.0
+rouge-score==0.1.2
+jiwer==4.0.0
+sacremoses==0.2.0

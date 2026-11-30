@@ -41,6 +41,7 @@ signbridge/backend/models/*.pth
 signbridge/backend/models/*.bin
 signbridge/backend/models/*.onnx
 signbridge/backend/models/*.task
+signbridge/backend/phase3/models/checkpoints/*.pt
 
 # Raw datasets — source of truth, never modify or commit
 Datasets/

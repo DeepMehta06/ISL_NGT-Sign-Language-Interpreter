@@ -1,0 +1,43 @@
+# SignBridge Phase 3 — iSign training configuration.
+# Locked architecture values live in backend/phase3/constants.py; this file
+# holds the *run-level* knobs a user may reasonably want to override.
+
+run:
+  project: signbridge-phase3
+  seed: 42
+
+data:
+  manifest_dir: null # defaults to Phase3Settings.manifest_dir
+  num_workers: 4
+  pin_memory: true
+  prefetch_factor: 2
+
+model:
+  d_model: 256
+  encoder_layers: 6
+  decoder_layers: 4
+  nhead: 8
+  dim_feedforward: 1024
+  dropout: 0.1
+
+training:
+  batch_size: 8
+  gradient_accumulation_steps: 4
+  max_epochs: 50
+  early_stopping_patience: 10
+  peak_lr: 1.0e-4
+  warmup_steps: 4000
+  weight_decay: 0.01
+  label_smoothing: 0.1
+  gradient_clip_norm: 1.0
+  log_every_n_steps: 50
+  eval_every_n_epochs: 1
+
+smoke_test:
+  num_samples: 5000
+  max_epochs: 5
+
+generation:
+  beam_size: 4
+  max_length: 64
+  length_penalty: 1.0
