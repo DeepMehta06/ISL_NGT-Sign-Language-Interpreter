@@ -1,12 +1,13 @@
-"""LR schedule: linear warmup to PEAK_LR over WARMUP_STEPS, then inverse-sqrt decay.
+"""LR schedule: linear warmup to peak_lr over WARMUP_STEPS, then inverse-sqrt decay.
 
     step <= warmup_steps:  lr = peak_lr * step / warmup_steps
     step >  warmup_steps:  lr = peak_lr * sqrt(warmup_steps / step)
 
 This is intentionally NOT the literal Vaswani et al. formula (which fixes the
 peak LR as a function of d_model and warmup rather than letting it be set
-independently) — this schedule takes an explicit peak_lr so PEAK_LR=1e-4 is
-actually the peak, not a side-effect of d_model. ``step()`` must be called
+independently) — this schedule takes an explicit peak_lr.
+Parameter groups may carry an ``lr_scale`` (default 1.0) so different parts of
+the model follow the same curve at different heights. ``step()`` must be called
 once per *optimizer* update, not once per mini-batch, when gradient
 accumulation is enabled.
 """
@@ -17,14 +18,14 @@ import math
 
 from torch.optim import Optimizer
 
-from backend.phase3.constants import PEAK_LR, WARMUP_STEPS
+from backend.phase3.constants import POSE_PEAK_LR, WARMUP_STEPS
 
 
 class WarmupInverseSqrtScheduler:
     def __init__(
         self,
         optimizer: Optimizer,
-        peak_lr: float = PEAK_LR,
+        peak_lr: float = POSE_PEAK_LR,
         warmup_steps: int = WARMUP_STEPS,
     ):
         self.optimizer = optimizer
@@ -42,7 +43,7 @@ class WarmupInverseSqrtScheduler:
 
     def _apply_lr(self, lr: float) -> None:
         for group in self.optimizer.param_groups:
-            group["lr"] = lr
+            group["lr"] = lr * group.get("lr_scale", 1.0)
 
     def step(self) -> float:
         """Advance one *optimizer* step. Returns the new LR."""

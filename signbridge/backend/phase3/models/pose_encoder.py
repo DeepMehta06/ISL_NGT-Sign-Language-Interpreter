@@ -8,7 +8,6 @@ Pipeline (see docs/phases/PHASE_3.md):
 
 from __future__ import annotations
 
-import math
 import random
 
 import torch
@@ -16,7 +15,6 @@ import torch.nn as nn
 
 from backend.phase3.constants import (
     BODY_INPUT_DIM,
-    D_MODEL,
     DROPOUT,
     FACE_INPUT_DIM,
     FUSION_DIM,
@@ -86,17 +84,12 @@ class ModalityDropout(nn.Module):
 
 
 class FusionLayer(nn.Module):
-    """Concatenate the three 128-d modality embeddings (384) and project to d_model."""
+    """Concatenate the three 128-d modality embeddings and mix them (384 -> 384)."""
 
-    def __init__(
-        self,
-        fusion_dim: int = FUSION_DIM,
-        d_model: int = D_MODEL,
-        dropout: float = DROPOUT,
-    ):
+    def __init__(self, fusion_dim: int = FUSION_DIM, dropout: float = DROPOUT):
         super().__init__()
-        self.proj = nn.Linear(fusion_dim, d_model)
-        self.norm = nn.LayerNorm(d_model)
+        self.proj = nn.Linear(fusion_dim, fusion_dim)
+        self.norm = nn.LayerNorm(fusion_dim)
         self.dropout = nn.Dropout(dropout)
 
     def forward(
@@ -108,45 +101,8 @@ class FusionLayer(nn.Module):
         return self.dropout(x)
 
 
-class SinusoidalPositionalEncoding(nn.Module):
-    """Fixed sinusoidal positional encoding with dynamic length extension.
-
-    PE(pos, 2i)   = sin(pos / 10000^(2i/d_model))
-    PE(pos, 2i+1) = cos(pos / 10000^(2i/d_model))
-
-    The buffer grows (never truncates) if a longer sequence is requested than
-    the current buffer supports.
-    """
-
-    def __init__(self, d_model: int = D_MODEL, initial_max_len: int = 512):
-        super().__init__()
-        self.d_model = d_model
-        self.register_buffer(
-            "pe", self._build(initial_max_len, d_model), persistent=False
-        )
-
-    @staticmethod
-    def _build(max_len: int, d_model: int) -> torch.Tensor:
-        pe = torch.zeros(max_len, d_model)
-        position = torch.arange(0, max_len, dtype=torch.float32).unsqueeze(1)
-        div_term = torch.exp(
-            torch.arange(0, d_model, 2, dtype=torch.float32)
-            * (-math.log(10000.0) / d_model)
-        )
-        pe[:, 0::2] = torch.sin(position * div_term)
-        pe[:, 1::2] = torch.cos(position * div_term)
-        return pe
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """x: (B, T, d_model). Returns x + positional encoding for positions [0, T)."""
-        seq_len = x.shape[1]
-        if seq_len > self.pe.shape[0]:
-            self.pe = self._build(seq_len, self.d_model).to(x.device, x.dtype)
-        return x + self.pe[:seq_len].unsqueeze(0).to(x.dtype)
-
-
 class PoseEncoderStack(nn.Module):
-    """Full body/hands/face -> fused, positionally-encoded (B, T, d_model) stack."""
+    """Full body/hands/face -> fused (B, T, FUSION_DIM) stack."""
 
     def __init__(self):
         super().__init__()
@@ -155,7 +111,6 @@ class PoseEncoderStack(nn.Module):
         self.face_encoder = ModalityEncoder(FACE_INPUT_DIM, FACE_INPUT_DIM // 3)
         self.modality_dropout = ModalityDropout()
         self.fusion = FusionLayer()
-        self.positional_encoding = SinusoidalPositionalEncoding()
 
     def forward(
         self,
@@ -172,5 +127,4 @@ class PoseEncoderStack(nn.Module):
         body_emb, hands_emb, face_emb = self.modality_dropout(
             body_emb, hands_emb, face_emb
         )
-        fused = self.fusion(body_emb, hands_emb, face_emb)
-        return self.positional_encoding(fused)
+        return self.fusion(body_emb, hands_emb, face_emb)

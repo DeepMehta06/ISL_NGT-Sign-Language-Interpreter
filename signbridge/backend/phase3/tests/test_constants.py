@@ -34,6 +34,9 @@ def test_input_dims():
     assert c.FACE_INPUT_DIM == 204
 
 
-def test_head_dim():
-    assert c.D_MODEL % c.N_HEADS == 0
-    assert c.HEAD_DIM == 32
+def test_fusion_dim():
+    assert c.FUSION_DIM == 3 * c.MODALITY_EMBED_DIM == 384
+
+
+def test_t5_side_learns_slower_than_pose_side():
+    assert c.T5_PEAK_LR < c.POSE_PEAK_LR

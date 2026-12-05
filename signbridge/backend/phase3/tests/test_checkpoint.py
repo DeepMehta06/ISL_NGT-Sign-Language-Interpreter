@@ -1,22 +1,19 @@
 import pytest
 import torch
 
-from backend.phase3.data.tokenizer import Phase3Tokenizer
-from backend.phase3.models.translator import Phase3Translator
+from backend.phase3.tests.test_model_forward import make_model
 from backend.phase3.training.trainer import HardStopError, Trainer, TrainerConfig
 
 
 def _make_trainer(tmp_path, device):
-    model = Phase3Translator(
-        vocab_size=300, pad_token_id=0, bos_token_id=1, eos_token_id=2
-    )
+    model = make_model(300)
 
     class FakeTokenizer:
         vocab_size = 300
         pad_token_id = 0
-        bos_token_id = 1
-        eos_token_id = 2
-        unk_token_id = 3
+        bos_token_id = 0
+        eos_token_id = 1
+        unk_token_id = 2
 
     return Trainer(
         model=model,
@@ -58,16 +55,14 @@ def test_checkpoint_rejects_incompatible_vocab(tmp_path):
     ckpt_path = tmp_path / "checkpoints" / "test.pt"
     trainer.save_checkpoint(ckpt_path)
 
-    other_model = Phase3Translator(
-        vocab_size=999, pad_token_id=0, bos_token_id=1, eos_token_id=2
-    )
+    other_model = make_model(999)
 
     class FakeTokenizer:
         vocab_size = 999
         pad_token_id = 0
-        bos_token_id = 1
-        eos_token_id = 2
-        unk_token_id = 3
+        bos_token_id = 0
+        eos_token_id = 1
+        unk_token_id = 2
 
     trainer2 = Trainer(
         model=other_model,

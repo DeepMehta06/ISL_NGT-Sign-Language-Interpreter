@@ -4,18 +4,32 @@ forward pass checks that must all pass before Stage 06 (smoke test) begins.
 
 import pytest
 import torch
+from transformers import T5Config
 
 from backend.phase3.constants import BODY_INPUT_DIM, FACE_INPUT_DIM, HANDS_INPUT_DIM
-from backend.phase3.models.translator import Phase3Translator, generate_causal_mask
+from backend.phase3.models.translator import Phase3Translator
 
 VOCAB_SIZE = 300
-PAD, BOS, EOS = 0, 1, 2
+PAD, BOS, EOS = 0, 0, 1
 
 
-def make_model():
-    return Phase3Translator(
-        vocab_size=VOCAB_SIZE, pad_token_id=PAD, bos_token_id=BOS, eos_token_id=EOS
+def tiny_t5_config(vocab_size: int = VOCAB_SIZE) -> T5Config:
+    return T5Config(
+        vocab_size=vocab_size,
+        d_model=32,
+        d_kv=8,
+        d_ff=64,
+        num_layers=2,
+        num_decoder_layers=2,
+        num_heads=4,
+        pad_token_id=PAD,
+        eos_token_id=EOS,
+        decoder_start_token_id=BOS,
     )
+
+
+def make_model(vocab_size: int = VOCAB_SIZE):
+    return Phase3Translator.from_config(tiny_t5_config(vocab_size))
 
 
 def make_batch(bsz=2, t=7, s=5, device="cpu"):
@@ -32,7 +46,7 @@ def make_batch(bsz=2, t=7, s=5, device="cpu"):
         0, 2, (bsz, t, FACE_INPUT_DIM // 3), device=device
     ).float()
     src_pad = torch.zeros(bsz, t, dtype=torch.bool, device=device)
-    target_ids = torch.randint(3, VOCAB_SIZE, (bsz, s), device=device)
+    target_ids = torch.randint(2, VOCAB_SIZE, (bsz, s), device=device)
     target_pad = torch.zeros(bsz, s, dtype=torch.bool, device=device)
     return dict(
         body=body,
@@ -80,13 +94,6 @@ def test_no_nan_or_inf():
     )
     assert not torch.isnan(logits).any()
     assert not torch.isinf(logits).any()
-
-
-def test_causal_mask_blocks_future():
-    mask = generate_causal_mask(5, torch.device("cpu"))
-    assert torch.isinf(mask[0, 1])  # position 0 cannot see position 1
-    assert mask[0, 0] == 0.0  # position 0 can see itself
-    assert mask[4, 0] == 0.0  # position 4 can see position 0
 
 
 def test_causal_mask_actually_used_in_decoder():
@@ -252,10 +259,10 @@ def test_cuda_forward():
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-def test_fp16_forward():
+def test_bf16_forward():
     model = make_model().cuda()
     b = make_batch(device="cuda")
-    with torch.amp.autocast("cuda", dtype=torch.float16):
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
         logits = model(
             b["body"],
             b["body_valid"],
@@ -271,9 +278,49 @@ def test_fp16_forward():
     assert not torch.isinf(logits.float()).any()
 
 
-def test_resize_token_embeddings():
+def test_special_ids_come_from_t5_config():
     model = make_model()
-    old_vocab = model.vocab_size
-    model.resize_token_embeddings(old_vocab + 5)
-    assert model.token_embedding.num_embeddings == old_vocab + 5
-    assert model.output_projection.out_features == old_vocab + 5
+    assert (model.pad_token_id, model.bos_token_id, model.eos_token_id) == (
+        PAD,
+        BOS,
+        EOS,
+    )
+    assert model.vocab_size == VOCAB_SIZE
+
+
+def test_parameter_groups_partition_the_model():
+    model = make_model()
+    pose = {id(p) for p in model.pose_parameters()}
+    t5 = {id(p) for p in model.t5_parameters()}
+    assert not pose & t5
+    assert pose | t5 == {id(p) for p in model.parameters()}
+
+
+def test_adapter_scale_matches_t5_embeddings():
+    model = make_model()
+    std = model.t5.get_input_embeddings().weight.std().item()
+    assert model.adapter.norm.weight[0].item() == pytest.approx(std)
+
+
+def test_gradients_reach_both_pose_stack_and_t5():
+    model = make_model()
+    model.train()
+    b = make_batch()
+    logits = model(
+        b["body"],
+        b["body_valid"],
+        b["hands"],
+        b["hands_valid"],
+        b["face"],
+        b["face_valid"],
+        b["src_pad"],
+        b["target_ids"],
+        b["target_pad"],
+    )
+    logits.sum().backward()
+    assert any(
+        p.grad is not None and p.grad.abs().sum() > 0 for p in model.pose_parameters()
+    )
+    assert any(
+        p.grad is not None and p.grad.abs().sum() > 0 for p in model.t5_parameters()
+    )

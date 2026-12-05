@@ -137,17 +137,10 @@ assert FACE_INPUT_DIM == 204
 MODALITY_EMBED_DIM = 128
 FUSION_DIM = MODALITY_EMBED_DIM * 3  # 384
 
-# ── Transformer ─────────────────────────────────────────────────────────────
-D_MODEL = 256
-ENCODER_LAYERS = 6
-DECODER_LAYERS = 4
-N_HEADS = 8
-HEAD_DIM = D_MODEL // N_HEADS  # 32
-FFN_DIM = 1024
+# ── Pretrained translator (T5) ──────────────────────────────────────────────
+T5_MODEL_NAME = "google-t5/t5-small"
+T5_HIDDEN_DIM = 512  # t5-small d_model; t5-base is 768
 DROPOUT = 0.1
-ACTIVATION = "relu"
-NORM_FIRST = True
-assert HEAD_DIM == 32
 
 # ── Temporal / preprocessing ────────────────────────────────────────────────
 TARGET_FPS = 25
@@ -167,7 +160,6 @@ MODALITY_DROPOUT_P = 0.1
 MODALITY_NAMES = ("body", "hands", "face")
 
 # ── Tokenizer / generation ──────────────────────────────────────────────────
-TOKENIZER_NAME = "gpt2"
 MAX_TARGET_TOKENS = 64
 BEAM_SIZE = 4
 LENGTH_PENALTY = 1.0
@@ -175,10 +167,11 @@ MAX_GENERATION_LENGTH = 64
 
 # ── Training ─────────────────────────────────────────────────────────────────
 ADAM_BETAS = (0.9, 0.98)
-ADAM_EPS = 1e-9
+ADAM_EPS = 1e-8
 WEIGHT_DECAY = 0.01
-PEAK_LR = 1e-4
-WARMUP_STEPS = 4000
+POSE_PEAK_LR = 1e-3  # pose encoders + adapter: trained from scratch
+T5_PEAK_LR = 1e-4  # pretrained T5: nudged gently so its language skill survives
+WARMUP_STEPS = 2000
 BATCH_SIZE = 8
 GRADIENT_ACCUMULATION_STEPS = 4
 EFFECTIVE_BATCH_SIZE = BATCH_SIZE * GRADIENT_ACCUMULATION_STEPS  # 32

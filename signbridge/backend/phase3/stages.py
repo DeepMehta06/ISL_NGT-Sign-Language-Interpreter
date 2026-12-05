@@ -23,6 +23,7 @@ from backend.core.logger import get_logger
 from backend.phase3 import constants as C
 from backend.phase3.config import settings
 from backend.phase3.data import archive_extractor, manifest_builder
+from backend.phase3.data.batch_sampler import LengthBucketBatchSampler
 from backend.phase3.data.collator import Phase3Collator
 from backend.phase3.data.isign_dataset import IsignDataset
 from backend.phase3.data.preprocessor import PosePreprocessor, get_component_slices
@@ -31,6 +32,36 @@ from backend.phase3.models.translator import Phase3Translator
 from backend.phase3.training.trainer import Trainer, TrainerConfig
 
 logger = get_logger(__name__)
+
+
+def _bucketed_loader(
+    ds: IsignDataset,
+    collator: Phase3Collator,
+    shuffle: bool,
+    num_workers: int,
+    pin_memory: bool = True,
+) -> DataLoader:
+    kwargs = {"prefetch_factor": 2} if num_workers > 0 else {}
+    return DataLoader(
+        ds,
+        batch_sampler=LengthBucketBatchSampler(
+            ds.lengths, C.BATCH_SIZE, shuffle=shuffle
+        ),
+        collate_fn=collator,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        **kwargs,
+    )
+
+
+def _clean_manifest(split: str) -> Path:
+    path = settings.manifest_dir / f"manifest_{split}_clean.csv"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"{path} not found. Run `python -m backend.phase3.data.pose_stats` then "
+            f"`python -m backend.phase3.data.clean_manifest` first."
+        )
+    return path
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -132,7 +163,7 @@ def stage03_dataset_validation(
     run_dir: Path, force: bool = False, sample_size: int = 2000
 ) -> dict:
     tokenizer = Phase3Tokenizer()
-    train_manifest = settings.manifest_dir / "manifest_train.csv"
+    train_manifest = _clean_manifest("train")
     ds = IsignDataset(train_manifest, tokenizer)
 
     n = min(sample_size, len(ds))
@@ -258,7 +289,7 @@ def stage05_model_construction(run_dir: Path, force: bool = False) -> dict:
 
     model.train()
     if device == "cuda":
-        with torch.amp.autocast("cuda", dtype=torch.float16):
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             logits = model(
                 body,
                 body_valid,
@@ -284,7 +315,7 @@ def stage05_model_construction(run_dir: Path, force: bool = False) -> dict:
         )
 
     checks = {
-        "output_shape_correct": tuple(logits.shape) == (bsz, s, tokenizer.vocab_size),
+        "output_shape_correct": tuple(logits.shape) == (bsz, s, model.vocab_size),
         "no_nan": not torch.isnan(logits.float()).any().item(),
         "no_inf": not torch.isinf(logits.float()).any().item(),
         "param_count": n_params,
@@ -312,8 +343,8 @@ def stage05_model_construction(run_dir: Path, force: bool = False) -> dict:
 # ─────────────────────────────────────────────────────────────────────────
 def stage06_smoke_test(run_dir: Path, force: bool = False) -> dict:
     tokenizer = Phase3Tokenizer()
-    train_manifest = settings.manifest_dir / "manifest_train.csv"
-    val_manifest = settings.manifest_dir / "manifest_val.csv"
+    train_manifest = _clean_manifest("train")
+    val_manifest = _clean_manifest("val")
 
     full_train = pd.read_csv(train_manifest)
     n = min(C.SMOKE_TEST_NUM_SAMPLES, len(full_train))
@@ -328,29 +359,10 @@ def stage06_smoke_test(run_dir: Path, force: bool = False) -> dict:
     train_ds = IsignDataset(smoke_train_path, tokenizer)
     val_ds = IsignDataset(smoke_val_path, tokenizer)
     collator = Phase3Collator(tokenizer.pad_token_id)
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=C.BATCH_SIZE,
-        shuffle=True,
-        collate_fn=collator,
-        num_workers=2,
-        pin_memory=True,
-    )
-    val_loader = DataLoader(
-        val_ds,
-        batch_size=C.BATCH_SIZE,
-        shuffle=False,
-        collate_fn=collator,
-        num_workers=2,
-        pin_memory=True,
-    )
+    train_loader = _bucketed_loader(train_ds, collator, shuffle=True, num_workers=2)
+    val_loader = _bucketed_loader(val_ds, collator, shuffle=False, num_workers=2)
 
-    model = Phase3Translator(
-        tokenizer.vocab_size,
-        tokenizer.pad_token_id,
-        tokenizer.bos_token_id,
-        tokenizer.eos_token_id,
-    )
+    model = Phase3Translator.from_pretrained()
     trainer = Trainer(
         model=model,
         tokenizer=tokenizer,
@@ -434,33 +446,12 @@ def stage07_full_training(
 ) -> dict:
     tokenizer = Phase3Tokenizer()
     collator = Phase3Collator(tokenizer.pad_token_id)
-    train_ds = IsignDataset(settings.manifest_dir / "manifest_train.csv", tokenizer)
-    val_ds = IsignDataset(settings.manifest_dir / "manifest_val.csv", tokenizer)
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=C.BATCH_SIZE,
-        shuffle=True,
-        collate_fn=collator,
-        num_workers=4,
-        pin_memory=True,
-        prefetch_factor=2,
-    )
-    val_loader = DataLoader(
-        val_ds,
-        batch_size=C.BATCH_SIZE,
-        shuffle=False,
-        collate_fn=collator,
-        num_workers=4,
-        pin_memory=True,
-        prefetch_factor=2,
-    )
+    train_ds = IsignDataset(_clean_manifest("train"), tokenizer)
+    val_ds = IsignDataset(_clean_manifest("val"), tokenizer)
+    train_loader = _bucketed_loader(train_ds, collator, shuffle=True, num_workers=4)
+    val_loader = _bucketed_loader(val_ds, collator, shuffle=False, num_workers=4)
 
-    model = Phase3Translator(
-        tokenizer.vocab_size,
-        tokenizer.pad_token_id,
-        tokenizer.bos_token_id,
-        tokenizer.eos_token_id,
-    )
+    model = Phase3Translator.from_pretrained()
     trainer = Trainer(
         model=model,
         tokenizer=tokenizer,
@@ -532,21 +523,12 @@ def stage08_evaluation(
 
     tokenizer = Phase3Tokenizer()
     collator = Phase3Collator(tokenizer.pad_token_id)
-    test_ds = IsignDataset(settings.manifest_dir / "manifest_test.csv", tokenizer)
-    test_loader = DataLoader(
-        test_ds,
-        batch_size=C.BATCH_SIZE,
-        shuffle=False,
-        collate_fn=collator,
-        num_workers=2,
+    test_ds = IsignDataset(_clean_manifest("test"), tokenizer)
+    test_loader = _bucketed_loader(
+        test_ds, collator, shuffle=False, num_workers=2, pin_memory=False
     )
 
-    model = Phase3Translator(
-        tokenizer.vocab_size,
-        tokenizer.pad_token_id,
-        tokenizer.bos_token_id,
-        tokenizer.eos_token_id,
-    )
+    model = Phase3Translator.from_pretrained()
     state = torch.load(
         checkpoint_path, map_location=settings.device, weights_only=False
     )

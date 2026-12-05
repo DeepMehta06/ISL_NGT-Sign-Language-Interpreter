@@ -1,99 +1,79 @@
-"""Full Phase 3 model: pose encoder stack -> Transformer encoder-decoder -> vocab logits.
+"""Phase 3 model: pose encoder stack -> adapter -> pretrained T5 -> vocab logits.
 
-Encoder: 6 layers, decoder: 4 layers, d_model=256, nhead=8, dim_feedforward=1024,
-dropout=0.1, activation=relu, norm_first=True (see docs/phases/PHASE_3.md).
+The pose stack (three modality encoders + fusion, 384-d per frame) is trained
+from scratch. The adapter maps those frames into T5's embedding space and
+they enter T5's encoder as ``inputs_embeds``; T5's own decoder then writes the
+English text. Nothing in T5 is frozen: the trainer gives the pose side a
+higher learning rate than T5 (see ``pose_parameters`` / ``t5_parameters``).
 """
 
 from __future__ import annotations
 
 import torch
 import torch.nn as nn
-import torch.utils.checkpoint as checkpoint_util
+from transformers import T5Config, T5ForConditionalGeneration
 
-from backend.phase3.constants import (
-    ACTIVATION,
-    D_MODEL,
-    DECODER_LAYERS,
-    DROPOUT,
-    ENCODER_LAYERS,
-    FFN_DIM,
-    N_HEADS,
-    NORM_FIRST,
-)
-from backend.phase3.models.pose_encoder import (
-    PoseEncoderStack,
-    SinusoidalPositionalEncoding,
-)
+from backend.phase3.constants import DROPOUT, FUSION_DIM, T5_MODEL_NAME
+from backend.phase3.models.pose_encoder import PoseEncoderStack
 
 
-def generate_causal_mask(sz: int, device: torch.device) -> torch.Tensor:
-    """Upper-triangular float mask: 0 where attend is allowed, -inf where masked."""
-    return torch.triu(torch.full((sz, sz), float("-inf"), device=device), diagonal=1)
+class PoseAdapter(nn.Module):
+    """Linear projection into T5's hidden size, scaled to match T5's embeddings.
+
+    T5 embeddings are far larger than unit-variance activations. The LayerNorm
+    gain starts at the embedding std so the pose frames arrive on the same
+    scale the pretrained encoder was trained on.
+    """
+
+    def __init__(self, hidden_dim: int, init_scale: float, dropout: float = DROPOUT):
+        super().__init__()
+        self.proj = nn.Linear(FUSION_DIM, hidden_dim)
+        self.norm = nn.LayerNorm(hidden_dim)
+        nn.init.constant_(self.norm.weight, init_scale)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.dropout(self.norm(self.proj(x)))
 
 
 class Phase3Translator(nn.Module):
-    def __init__(
-        self, vocab_size: int, pad_token_id: int, bos_token_id: int, eos_token_id: int
-    ):
+    def __init__(self, t5: T5ForConditionalGeneration):
         super().__init__()
-        self.vocab_size = vocab_size
-        self.pad_token_id = pad_token_id
-        self.bos_token_id = bos_token_id
-        self.eos_token_id = eos_token_id
+        self.t5 = t5
+        cfg = t5.config
+        self.vocab_size = cfg.vocab_size
+        self.pad_token_id = cfg.pad_token_id
+        self.bos_token_id = cfg.decoder_start_token_id
+        self.eos_token_id = cfg.eos_token_id
+        self.hidden_dim = cfg.d_model
 
         self.pose_encoder_stack = PoseEncoderStack()
-
-        encoder_layer = nn.TransformerEncoderLayer(
-            d_model=D_MODEL,
-            nhead=N_HEADS,
-            dim_feedforward=FFN_DIM,
-            dropout=DROPOUT,
-            activation=ACTIVATION,
-            norm_first=NORM_FIRST,
-            batch_first=True,
-        )
-        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=ENCODER_LAYERS)
-
-        self.token_embedding = nn.Embedding(
-            vocab_size, D_MODEL, padding_idx=pad_token_id
-        )
-        self.decoder_positional_encoding = SinusoidalPositionalEncoding()
-        decoder_layer = nn.TransformerDecoderLayer(
-            d_model=D_MODEL,
-            nhead=N_HEADS,
-            dim_feedforward=FFN_DIM,
-            dropout=DROPOUT,
-            activation=ACTIVATION,
-            norm_first=NORM_FIRST,
-            batch_first=True,
-        )
-        self.decoder = nn.TransformerDecoder(decoder_layer, num_layers=DECODER_LAYERS)
-        self.output_projection = nn.Linear(D_MODEL, vocab_size)
+        embed_std = float(t5.get_input_embeddings().weight.detach().float().std())
+        self.adapter = PoseAdapter(cfg.d_model, init_scale=embed_std)
         self._gradient_checkpointing = False
 
+    @classmethod
+    def from_pretrained(cls, name: str = T5_MODEL_NAME) -> "Phase3Translator":
+        return cls(T5ForConditionalGeneration.from_pretrained(name))
+
+    @classmethod
+    def from_config(cls, config: T5Config) -> "Phase3Translator":
+        return cls(T5ForConditionalGeneration(config))
+
+    def pose_parameters(self):
+        return [*self.pose_encoder_stack.parameters(), *self.adapter.parameters()]
+
+    def t5_parameters(self):
+        return list(self.t5.parameters())
+
     def set_gradient_checkpointing(self, enabled: bool) -> None:
-        """Recompute encoder/decoder activations in the backward pass instead of storing them."""
         self._gradient_checkpointing = enabled
-
-    def resize_token_embeddings(self, new_vocab_size: int) -> None:
-        """Grow the token embedding + output projection after tokenizer special tokens are added."""
-        old_embedding = self.token_embedding
-        new_embedding = nn.Embedding(
-            new_vocab_size, D_MODEL, padding_idx=self.pad_token_id
-        )
-        with torch.no_grad():
-            n = min(old_embedding.num_embeddings, new_vocab_size)
-            new_embedding.weight[:n] = old_embedding.weight[:n]
-        self.token_embedding = new_embedding
-
-        old_proj = self.output_projection
-        new_proj = nn.Linear(D_MODEL, new_vocab_size)
-        with torch.no_grad():
-            n = min(old_proj.out_features, new_vocab_size)
-            new_proj.weight[:n] = old_proj.weight[:n]
-            new_proj.bias[:n] = old_proj.bias[:n]
-        self.output_projection = new_proj
-        self.vocab_size = new_vocab_size
+        if enabled:
+            self.t5.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        else:
+            self.t5.gradient_checkpointing_disable()
 
     def encode(
         self,
@@ -108,15 +88,13 @@ class Phase3Translator(nn.Module):
         x = self.pose_encoder_stack(
             body, body_valid, hands, hands_valid, face, face_valid
         )
-        if self._gradient_checkpointing and self.training:
-            return checkpoint_util.checkpoint(
-                lambda inp: self.encoder(
-                    inp, src_key_padding_mask=src_key_padding_mask
-                ),
-                x,
-                use_reentrant=False,
-            )
-        return self.encoder(x, src_key_padding_mask=src_key_padding_mask)
+        x = self.adapter(x)
+        out = self.t5.encoder(
+            inputs_embeds=x,
+            attention_mask=(~src_key_padding_mask).long(),
+            use_cache=False,
+        )
+        return out.last_hidden_state
 
     def decode(
         self,
@@ -125,31 +103,21 @@ class Phase3Translator(nn.Module):
         memory_key_padding_mask: torch.Tensor,
         target_key_padding_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        tgt_emb = self.token_embedding(target_ids)
-        tgt_emb = self.decoder_positional_encoding(tgt_emb)
-        causal_mask = generate_causal_mask(target_ids.shape[1], target_ids.device)
-        if self._gradient_checkpointing and self.training:
-            hidden = checkpoint_util.checkpoint(
-                lambda t, m: self.decoder(
-                    tgt=t,
-                    memory=m,
-                    tgt_mask=causal_mask,
-                    tgt_key_padding_mask=target_key_padding_mask,
-                    memory_key_padding_mask=memory_key_padding_mask,
-                ),
-                tgt_emb,
-                memory,
-                use_reentrant=False,
-            )
-        else:
-            hidden = self.decoder(
-                tgt=tgt_emb,
-                memory=memory,
-                tgt_mask=causal_mask,
-                tgt_key_padding_mask=target_key_padding_mask,
-                memory_key_padding_mask=memory_key_padding_mask,
-            )
-        return self.output_projection(hidden)
+        out = self.t5.decoder(
+            input_ids=target_ids,
+            attention_mask=(
+                None
+                if target_key_padding_mask is None
+                else (~target_key_padding_mask).long()
+            ),
+            encoder_hidden_states=memory,
+            encoder_attention_mask=(~memory_key_padding_mask).long(),
+            use_cache=False,
+        )
+        hidden = out.last_hidden_state
+        if self.t5.config.tie_word_embeddings:
+            hidden = hidden * (self.hidden_dim**-0.5)
+        return self.t5.lm_head(hidden)
 
     def forward(
         self,
@@ -183,7 +151,6 @@ class Phase3Translator(nn.Module):
         src_key_padding_mask: torch.Tensor,
         max_length: int,
     ) -> torch.Tensor:
-        """Greedy decode (used by fast validation / smoke-test sanity checks)."""
         self.eval()
         memory = self.encode(
             body, body_valid, hands, hands_valid, face, face_valid, src_key_padding_mask

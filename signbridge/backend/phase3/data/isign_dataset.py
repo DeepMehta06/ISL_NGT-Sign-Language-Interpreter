@@ -42,6 +42,15 @@ class IsignDataset(Dataset):
     def __len__(self) -> int:
         return len(self.df)
 
+    @property
+    def lengths(self) -> list[int]:
+        """Downsampled pose lengths, needed for length-bucketed batching."""
+        if "src_length" not in self.df.columns:
+            raise ValueError(
+                f"{self.manifest_csv.name} has no src_length column; use a *_clean manifest"
+            )
+        return self.df["src_length"].astype(int).tolist()
+
     def __getitem__(self, idx: int) -> dict:
         row = self.df.iloc[idx]
         pose_path = row["pose_path"]

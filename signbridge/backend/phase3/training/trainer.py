@@ -1,4 +1,5 @@
-"""Training engine: AdamW + warmup/inverse-sqrt LR + FP16 AMP + grad accumulation
+"""Training engine: AdamW (pose side and T5 side at different LRs) + warmup/inverse-sqrt
++ bf16 autocast (T5 overflows in fp16) + grad accumulation
 + grad checkpointing + grad clipping + label smoothing + checkpoint/resume.
 
 Hard-stop policy (docs/phases/PHASE_3.md): CUDA is required to train at all;
@@ -26,12 +27,11 @@ from backend.core.logger import get_logger
 from backend.phase3.constants import (
     ADAM_BETAS,
     ADAM_EPS,
-    D_MODEL,
-    DECODER_LAYERS,
-    ENCODER_LAYERS,
     GRADIENT_ACCUMULATION_STEPS,
     GRADIENT_CLIP_NORM,
-    PEAK_LR,
+    POSE_PEAK_LR,
+    T5_MODEL_NAME,
+    T5_PEAK_LR,
     WARMUP_STEPS,
     WEIGHT_DECAY,
 )
@@ -95,16 +95,21 @@ class Trainer:
         self.config = config
 
         self.optimizer = AdamW(
-            self.model.parameters(),
-            lr=PEAK_LR,
+            [
+                {"params": self.model.pose_parameters(), "lr_scale": 1.0},
+                {
+                    "params": self.model.t5_parameters(),
+                    "lr_scale": T5_PEAK_LR / POSE_PEAK_LR,
+                },
+            ],
+            lr=POSE_PEAK_LR,
             betas=ADAM_BETAS,
             eps=ADAM_EPS,
             weight_decay=WEIGHT_DECAY,
         )
         self.scheduler = WarmupInverseSqrtScheduler(
-            self.optimizer, peak_lr=PEAK_LR, warmup_steps=WARMUP_STEPS
+            self.optimizer, peak_lr=POSE_PEAK_LR, warmup_steps=WARMUP_STEPS
         )
-        self.scaler = torch.amp.GradScaler("cuda")
         self.loss_fn = build_translation_loss(tokenizer.pad_token_id)
 
         self.global_step = 0  # optimizer steps (not micro-batches)
@@ -151,7 +156,7 @@ class Trainer:
         decoder_target = target_ids[:, 1:]
         decoder_input_pad = target_pad[:, :-1]
 
-        with torch.amp.autocast("cuda", dtype=torch.float16):
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
             logits = self.model(
                 body,
                 body_valid,
@@ -170,6 +175,9 @@ class Trainer:
 
     def train_epoch(self) -> float:
         self.model.train()
+        batch_sampler = getattr(self.train_loader, "batch_sampler", None)
+        if hasattr(batch_sampler, "set_epoch"):
+            batch_sampler.set_epoch(self.epoch)
         total_loss = 0.0
         n_micro = 0
         self.optimizer.zero_grad(set_to_none=True)
@@ -179,7 +187,7 @@ class Trainer:
             try:
                 loss = self._forward_batch(batch)
                 loss_to_backprop = loss / self.config.grad_accum_steps
-                self.scaler.scale(loss_to_backprop).backward()
+                loss_to_backprop.backward()
             except (
                 torch.cuda.OutOfMemoryError
             ) as e:  # HARD STOP — never silently recover
@@ -193,12 +201,10 @@ class Trainer:
             n_micro += 1
 
             if (micro_step + 1) % self.config.grad_accum_steps == 0:
-                self.scaler.unscale_(self.optimizer)
                 torch.nn.utils.clip_grad_norm_(
                     self.model.parameters(), self.config.grad_clip_norm
                 )
-                self.scaler.step(self.optimizer)
-                self.scaler.update()
+                self.optimizer.step()
                 self.optimizer.zero_grad(set_to_none=True)
                 self.scheduler.step()  # once per OPTIMIZER step, not per micro-batch
                 self.global_step += 1
@@ -220,15 +226,13 @@ class Trainer:
             "model_state_dict": self.model.state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "scheduler_state_dict": self.scheduler.state_dict(),
-            "scaler_state_dict": self.scaler.state_dict(),
             "epoch": self.epoch,
             "global_step": self.global_step,
             "best_val_bleu4": self.best_val_bleu4,
             "architecture": {
                 "vocab_size": self.model.vocab_size,
-                "d_model": D_MODEL,
-                "encoder_layers": ENCODER_LAYERS,
-                "decoder_layers": DECODER_LAYERS,
+                "t5_model": T5_MODEL_NAME,
+                "hidden_dim": self.model.hidden_dim,
                 "pad_token_id": self.model.pad_token_id,
                 "bos_token_id": self.model.bos_token_id,
                 "eos_token_id": self.model.eos_token_id,
@@ -271,12 +275,11 @@ class Trainer:
                     f"{self.model.vocab_size}. Refusing to load an incompatible checkpoint."
                 )
             if (
-                arch.get("d_model") != D_MODEL
-                or arch.get("encoder_layers") != ENCODER_LAYERS
-                or arch.get("decoder_layers") != DECODER_LAYERS
+                arch.get("t5_model") != T5_MODEL_NAME
+                or arch.get("hidden_dim") != self.model.hidden_dim
             ):
                 raise HardStopError(
-                    f"Checkpoint architecture {arch} does not match current constants."
+                    f"Checkpoint architecture {arch} does not match the current model."
                 )
 
         tok = state.get("tokenizer", {})
@@ -291,7 +294,6 @@ class Trainer:
         self.model.load_state_dict(state["model_state_dict"])
         self.optimizer.load_state_dict(state["optimizer_state_dict"])
         self.scheduler.load_state_dict(state["scheduler_state_dict"])
-        self.scaler.load_state_dict(state["scaler_state_dict"])
         self.epoch = state["epoch"]
         self.global_step = state["global_step"]
         self.best_val_bleu4 = state["best_val_bleu4"]
