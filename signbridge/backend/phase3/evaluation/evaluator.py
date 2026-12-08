@@ -14,9 +14,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import jiwer
-import sacrebleu
 import torch
 from rouge_score import rouge_scorer
+from sacrebleu.metrics import BLEU
 from torch.utils.data import DataLoader
 
 from backend.core.logger import get_logger
@@ -40,6 +40,14 @@ class EvaluationReport:
     avg_output_length: float
     eos_completion_rate: float
     max_length_hit_rate: float
+
+
+def bleu_by_order(hyps: list[str], refs: list[str]) -> dict[int, float]:
+    """Corpus BLEU-1..4 (cumulative n-gram order, standard brevity penalty)."""
+    return {
+        k: BLEU(max_ngram_order=k).corpus_score(hyps, [refs]).score
+        for k in (1, 2, 3, 4)
+    }
 
 
 def evaluate(
@@ -107,9 +115,7 @@ def evaluate(
                 )
 
     n = len(hyps)
-    bleu_scores = {}
-    for k in (1, 2, 3, 4):
-        bleu_scores[k] = sacrebleu.corpus_bleu(hyps, [refs], max_ngram_order=k).score
+    bleu_scores = bleu_by_order(hyps, refs)
 
     rouge_l_scores = [scorer.score(r, h)["rougeL"].fmeasure for r, h in zip(refs, hyps)]
     rouge_l = sum(rouge_l_scores) / max(len(rouge_l_scores), 1)
